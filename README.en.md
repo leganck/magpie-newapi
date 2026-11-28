@@ -33,8 +33,8 @@ Then toggle the plugin off and on in the app.
 ## Install
 
 ```bash
-magpie plugin add @jingyi0605/magpie-newapi        # from npm
-magpie plugin add github:jingyi0605/magpie-newapi  # from GitHub
+magpie plugin add magpie-newapi                    # from npm
+magpie plugin add github:leganck/magpie-newapi     # from GitHub, before it is on npm
 magpie plugin add ~/Code/magpie-newapi             # from a folder (loaded in place)
 ```
 

@@ -1,7 +1,7 @@
 {
-  "name": "@jingyi0605/magpie-newapi",
-  "version": "0.1.0",
-  "description": "Magpie provider plugin for New API / One API relay sites: base URL + API key instances pooling one model family, with wallet balance and subscription usage",
+  "name": "magpie-newapi",
+  "version": "0.2.0",
+  "description": "Magpie provider plugin for New API / One API relay sites: base URL + API key instances pooling one model family, per-model protocol (Chat / Responses / Anthropic), Grok prompt-cache affinity, wallet and subscription usage",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
@@ -39,13 +39,13 @@
       "sites": []
     }
   },
-  "author": "jingyi0605",
+  "author": "leganck",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jingyi0605/magpie-newapi.git"
+    "url": "git+https://github.com/leganck/magpie-newapi.git"
   },
-  "homepage": "https://github.com/jingyi0605/magpie-newapi#readme",
+  "homepage": "https://github.com/leganck/magpie-newapi#readme",
   "bugs": {
-    "url": "https://github.com/jingyi0605/magpie-newapi/issues"
+    "url": "https://github.com/leganck/magpie-newapi/issues"
   }
 }

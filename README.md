@@ -34,10 +34,10 @@ EOF
 
 ```bash
 # 从 npm（发布后）
-magpie plugin add @jingyi0605/magpie-newapi
+magpie plugin add magpie-newapi
 
-# 从 GitHub
-magpie plugin add github:jingyi0605/magpie-newapi
+# 从 GitHub（发布 npm 之前，或不经过 npm）
+magpie plugin add github:leganck/magpie-newapi
 
 # 从本地文件夹（开发时，就地加载）
 magpie plugin add ~/Code/magpie-newapi
