@@ -118,11 +118,15 @@ The default, which Auto uses, is still the plugin's `api.npm` / `api.url`:
 | `anthropic` | `@ai-sdk/anthropic` | `/v1/messages` |
 | `openai-response` | `@ai-sdk/openai` | `/v1/responses` |
 | `openai` | `@ai-sdk/openai-compatible` | `/v1/chat/completions` |
-| `gemini` | `@ai-sdk/google` | `/v1beta` |
+| `gemini` | stays on Chat (`@ai-sdk/openai-compatible`) | `/v1/chat/completions` |
 
-By name: `claude-*` → Anthropic, `gpt-*` / `o1` / `codex-*` / `chatgpt-*` / `grok-*` / `xai/*` → Responses, `gemini-*` / `google/*` → Gemini, anything else → Chat Completions.
+By name, on any segment: `claude` → Anthropic, `gpt-` / `o1` / `codex-` / `chatgpt-` / `grok` / `xai/` → Responses, anything else including `gemini-*` → Chat Completions. Aliases `responses`, `messages`, `chat` and `openai-completions` count too.
+
+Gemini does not default to `@ai-sdk/google`. magpie 0.1.3850 sends that package down Code Assist (`/v1/models/{id}:streamGenerateContent`), which a New API relay does not serve. A relay that lists only `gemini` is still spoken to on Chat.
 
 Grok's server-side prompt cache exists only on the Responses API (`prompt_cache_key`); Chat Completions never reports `cached_tokens`, so `grok-*` defaults to `/v1/responses` even when the relay lists only `openai`. Switch one model back to Chat from the chip menu; no JSON required. The relay must forward `/v1/responses` to xAI, or the call 404s.
+
+On a Grok Responses call the plugin copies magpie's session id into `x-grok-conv-id` and `prompt_cache_key`. A call with no session id leaves both unset, so a one-off test does not mint a new key every time.
 
 `protocols` still changes the Auto default. A pick in the page wins over it:
 
@@ -131,6 +135,8 @@ Grok's server-side prompt cache exists only on the Responses API (`prompt_cache_
 ```
 
 Models that only list non-chat endpoints (`embeddings`, `image-generation`, …) are dropped.
+
+`GET /api/pricing`, when the site publishes it, fills magpie's USD-per-million cost (ratio 1 is $2 / 1M when `quota_per_unit` is the default 500000). A per-call price is left unset. With no system access token, balance comes from `GET /api/usage/token` on the relay key; subscriptions still need the token.
 
 [models.dev](https://models.dev) is used **only** for metadata (context/output limits, reasoning flag, effort levels, interleaved); cached daily, never blocks the list, and does not decide protocols.
 

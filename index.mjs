@@ -161,21 +161,24 @@ async function httpJson(base, path, { token, userId, body, method = "GET", heade
 // models
 // =============================================================================
 
-// npmOf is the AI SDK package a model id suggests: Claude on /v1/messages,
-// OpenAI's and xAI Grok on /v1/responses, Gemini on the Google SDK, the rest
-// on /v1/chat/completions. New API serves all of them, and its own /v1/models
-// may say which a model supports (supported_endpoint_types: "openai",
-// "openai-response", "anthropic", "gemini", …), which npmFor prefers over
-// this guess.
+// npmOf is the AI SDK package a model id suggests. A reseller id is matched
+// on any segment, not only the start: openai/gpt-4o, vendor/claude-3, grok4.
+//
+// Gemini stays on Chat. magpie 0.1.3850 treats @ai-sdk/google as Code Assist
+// and posts to /v1/models/{id}:streamGenerateContent, which a New API relay
+// does not serve. The native /v1beta path is not what that package sends.
 //
 // Grok's server-side prompt cache only exists on the Responses API
 // (prompt_cache_key). Chat Completions never reports cached_tokens, so a
-// grok-* id must not fall through to the chat default.
+// grok id must not fall through to the chat default.
+function isGrok(id) {
+  const s = String(id).toLowerCase()
+  return /(^|[\/:._-])grok(?:$|[\d._-])/.test(s) || s.includes("xai/") || s.includes("x-ai/")
+}
 function npmOf(id) {
   const s = String(id).toLowerCase()
-  if (/^claude-/.test(s) || s.startsWith("anthropic/")) return MESSAGES
-  if (/^(gpt-|o\d|codex-|chatgpt-|grok-)/.test(s) || s.startsWith("xai/") || s.startsWith("x-ai/")) return RESPONSES
-  if (/^gemini-/.test(s) || s.startsWith("google/")) return GEMINI
+  if (/(^|[\/:._-])claude(?:$|[\d._-])/.test(s) || s.includes("anthropic/")) return MESSAGES
+  if (isGrok(s) || /(^|[\/:._-])(?:gpt-|chatgpt-|codex-)/.test(s) || /(^|[\/:._-])o\d/.test(s)) return RESPONSES
   return CHAT
 }
 
@@ -184,21 +187,44 @@ function npmOf(id) {
 // endpoint and not chat — that is the relay saying the name is wrong.
 //
 // A list of only "openai" does not force chat. magpie's model-chip menu
-// (协议 / Asked on) appears only when the provider has two or more API
-// addresses, and those addresses come from the models' packages. Collapsing
-// every model to chat because the relay omitted openai-response hid that
-// menu, which is how a person picks the protocol in the page. The name's
-// default still stands; the page can switch one model back to chat.
+// appears only when the provider has two or more API addresses. Collapsing
+// every model to chat because the relay omitted openai-response hid that menu.
 //
-// A name that wants Responses (gpt-*, grok-*, …) also keeps that when the
-// relay lists both "openai" and "openai-response". Taking chat just because
-// it is also listed drops prompt caching for nothing.
-const CHAT_ENDPOINTS = ["openai", "openai-response", "anthropic", "gemini"]
+// Gemini is not that one non-chat endpoint. Forcing @ai-sdk/google sends the
+// request down magpie's Code Assist path, which this relay does not speak.
+// A person who still wants it can say so in protocols.
+//
+// Endpoint names are canonicalised first. Relays also write "responses",
+// "messages", "chat", "openai-completions". An unknown-only list (embeddings,
+// image generation) is still not a chat model.
+const ENDPOINT_CANON = {
+  openai: "openai",
+  "openai-completions": "openai",
+  "chat-completions": "openai",
+  chat: "openai",
+  "openai-response": "openai-response",
+  "openai-responses": "openai-response",
+  responses: "openai-response",
+  response: "openai-response",
+  anthropic: "anthropic",
+  messages: "anthropic",
+  "anthropic-messages": "anthropic",
+  gemini: "gemini",
+  "google-gemini": "gemini",
+}
 const NPM_OF_ENDPOINT = {
   anthropic: MESSAGES,
   "openai-response": RESPONSES,
   gemini: GEMINI,
   openai: CHAT,
+}
+function canonEndpoints(eps) {
+  const out = []
+  for (const e of Array.isArray(eps) ? eps : []) {
+    const c = ENDPOINT_CANON[String(e).toLowerCase()]
+    if (c && !out.includes(c)) out.push(c)
+  }
+  return out
 }
 function endpointOf(npm) {
   if (npm === MESSAGES) return "anthropic"
@@ -210,12 +236,15 @@ function npmFor(m, protocols) {
   const forced = protocolOverride(m.id, protocols)
   if (forced) return forced
   const preferred = npmOf(m.id)
-  const eps = Array.isArray(m.endpoints) ? m.endpoints : []
+  const eps = canonEndpoints(m.endpoints)
   if (!eps.length) return preferred
   const want = endpointOf(preferred)
   if (eps.includes(want)) return preferred
-  const specific = eps.filter((e) => e !== "openai" && Object.hasOwn(NPM_OF_ENDPOINT, e))
-  if (specific.length === 1 && !eps.includes("openai")) return NPM_OF_ENDPOINT[specific[0]]
+  const specific = eps.filter((e) => e !== "openai")
+  if (specific.length === 1 && !eps.includes("openai")) {
+    if (specific[0] === "gemini") return CHAT
+    return NPM_OF_ENDPOINT[specific[0]]
+  }
   return preferred
 }
 
@@ -237,24 +266,80 @@ function resolveNpm(value) {
   if (typeof value !== "string") return
   const v = value.trim()
   if (NPM_OF_ENDPOINT[v]) return NPM_OF_ENDPOINT[v]
+  if (ENDPOINT_CANON[v] && NPM_OF_ENDPOINT[ENDPOINT_CANON[v]]) return NPM_OF_ENDPOINT[ENDPOINT_CANON[v]]
   if (v === CHAT || v === MESSAGES || v === RESPONSES || v === GEMINI) return v
 }
 
 const isChatModel = (m) => {
-  const eps = Array.isArray(m.endpoints) ? m.endpoints : []
-  return !eps.length || eps.some((e) => CHAT_ENDPOINTS.includes(e))
+  const raw = Array.isArray(m.endpoints) ? m.endpoints : []
+  return !raw.length || canonEndpoints(raw).length > 0
 }
 
 const LEVELS = ["low", "medium", "high"]
 const variantsOf = (levels) => Object.fromEntries(levels.map((l) => [l, {}]))
 
+// thinks is a name guess for models.dev missing the id. The protocol is
+// not a guess: gpt-4o on Responses does not think, and a thinking model on
+// Chat still does.
+function thinks(id) {
+  const s = String(id).toLowerCase()
+  if (isGrok(s)) return true
+  return /think|reason|qwq|(^|[\/:._-])r1(?:$|[\/:._-])|(^|[\/:._-])o[134](?:$|[\/:._-])|gpt-5|claude-(?:opus|3-7|sonnet-4|4(?:[./_-]|$))/.test(s)
+}
+function seesImage(id) {
+  const s = String(id).toLowerCase()
+  if (isGrok(s)) return true
+  return /vision|(?:^|[\/:._-])vl(?:$|[\/:._-])|(?:^|[\/:._-])(?:gpt-4o|gpt-4\.1|gpt-5|claude|gemini|pixtral|llava)(?:$|[\/:._-])/.test(s)
+}
+function seesPdf(id) {
+  const s = String(id).toLowerCase()
+  if (isGrok(s)) return true
+  return /(?:^|[\/:._-])(?:claude|gemini|gpt-4o|gpt-4\.1|gpt-5)(?:$|[\/:._-])/.test(s)
+}
+
+// priceOf turns a New API pricing row into magpie's USD-per-million cost.
+// Ratio billing is tokens * model_ratio, and quota_per_unit quota is one
+// dollar (500000 by default, so ratio 1 is $2 / 1M, the old $0.002 / 1K).
+// A per-call price (quota_type 1) is not a token price and is left unset.
+function priceOf(row, perUnit) {
+  if (!row || row.quota_type === 1) return
+  const ratio = num(row.model_ratio)
+  if (ratio === undefined || ratio < 0) return
+  const unit = perUnit > 0 ? perUnit : 500000
+  const perM = (r) => Math.round((r * 1_000_000 / unit) * 1e6) / 1e6
+  const completion = num(row.completion_ratio)
+  const cache = num(row.cache_ratio)
+  return {
+    input: perM(ratio),
+    output: perM(ratio * (completion ?? 1)),
+    cache: { read: cache === undefined ? 0 : perM(ratio * cache), write: 0 },
+  }
+}
+function pricingRows(body) {
+  const data = body?.data ?? body
+  if (Array.isArray(data)) return data
+  if (Array.isArray(data?.data)) return data.data
+  const ratios = data?.model_ratio
+  if (ratios && typeof ratios === "object" && !Array.isArray(ratios)) {
+    return Object.entries(ratios).map(([model_name, model_ratio]) => ({
+      model_name,
+      model_ratio,
+      completion_ratio: data.completion_ratio?.[model_name],
+      cache_ratio: data.cache_ratio?.[model_name],
+    }))
+  }
+  return []
+}
+
 // runtimeModel is magpie's model for one id. Whether it thinks, and its
 // reasoning levels, come from models.dev (known) when there is an entry, else
-// from the endpoint and the name.
-function runtimeModel(m, url, providerID, known, was, npmOverride) {
+// from the name. Image and PDF follow the name too, not the protocol.
+function runtimeModel(m, url, providerID, known, was, npmOverride, price) {
   const npm = npmOverride ?? npmFor(m)
   const kept = was?.variants && typeof was.variants === "object" && Object.keys(was.variants).length ? was.variants : undefined
-  const reasoning = known ? known.reasoning : !!kept || npm !== CHAT || /think|reason|^o\d|gpt-5|qwq|r1|grok/i.test(m.id)
+  const reasoning = known ? known.reasoning : !!kept || thinks(m.id)
+  const image = seesImage(m.id)
+  const pdf = seesPdf(m.id)
   const levels = known?.levels?.length ? known.levels : undefined
   return {
     id: m.id,
@@ -268,14 +353,14 @@ function runtimeModel(m, url, providerID, known, was, npmOverride) {
     status: "active",
     headers: {},
     options: {},
-    cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+    cost: price ?? { input: 0, output: 0, cache: { read: 0, write: 0 } },
     limit: known ? { ...known.limit } : { context: 0, output: 0 },
     capabilities: {
       temperature: true,
       reasoning,
-      attachment: npm !== CHAT,
+      attachment: image || pdf,
       toolcall: true,
-      input: { text: true, image: npm !== CHAT, audio: false, video: false, pdf: false },
+      input: { text: true, image, audio: false, video: false, pdf },
       output: { text: true, image: false, audio: false, video: false, pdf: false },
       interleaved: typeof known?.interleaved === "object" ? { ...known.interleaved } : (known?.interleaved ?? false),
     },
@@ -366,6 +451,13 @@ async function keep(k) {
     await writeFile(tmp, JSON.stringify(k))
     await rename(tmp, file)
   } catch {}
+}
+
+function knownFor(known, id) {
+  if (!known || typeof known.get !== "function") return
+  if (known.has(id)) return known.get(id)
+  const leaf = String(id).split(/[/:]/).filter(Boolean).pop()
+  if (leaf && leaf !== id && known.has(leaf)) return known.get(leaf)
 }
 
 function knownOf(m) {
@@ -553,6 +645,32 @@ async function usageOf(client, id, auth, base) {
   return out
 }
 
+
+// keyUsage reads the relay key's own remaining quota. New API's
+// GET /api/usage/token accepts the sk- key; a system access token is not
+// required. A site that does not have the route leaves the account unnamed
+// beyond the label the caller already has.
+async function keyUsage(base, key) {
+  const status = (await httpJson(base, "/api/status", { markSignIn: false }))?.data ?? {}
+  const perUnit = num(status.quota_per_unit) > 0 ? status.quota_per_unit : 500000
+  const rawSymbol = typeof status.custom_currency_symbol === "string" ? status.custom_currency_symbol : ""
+  const symbol = rawSymbol && rawSymbol !== "¤" ? rawSymbol : "$"
+  const money = (units) => symbol + (Math.round((units / perUnit) * 100) / 100).toFixed(2)
+  let data
+  try {
+    data = await httpJson(base, "/api/usage/token/", { token: key, markSignIn: false })
+  } catch {
+    data = await httpJson(base, "/api/usage/token", { token: key, markSignIn: false })
+  }
+  const d = data?.data && typeof data.data === "object" ? data.data : data
+  if (!d || typeof d !== "object") return {}
+  const out = {}
+  if (d.unlimited_quota === true) out.plan = "Unlimited"
+  else if (num(d.total_available) !== undefined) out.balance = money(d.total_available)
+  if (num(d.expires_at) > 0) out.until = iso(d.expires_at)
+  return out
+}
+
 // =============================================================================
 // the sites in the plugin's options
 // =============================================================================
@@ -691,10 +809,82 @@ function placeholderModel(base) {
   return { id: PLACEHOLDER, name: PLACEHOLDER, api: { npm: CHAT, url: base ? base + "/v1" : "https://example.com/v1" } }
 }
 
+
+// sitePricing reads the relay's public price table. A miss is cached too, so
+// a site without /api/pricing is not asked on every model refresh.
+const pricingCache = new Map()
+async function sitePricing(base, key) {
+  const hit = pricingCache.get(base)
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit
+  const empty = { at: Date.now(), models: new Map() }
+  try {
+    const status = (await httpJson(base, "/api/status", { markSignIn: false }))?.data ?? {}
+    const perUnit = num(status.quota_per_unit) > 0 ? status.quota_per_unit : 500000
+    let body
+    try {
+      body = await httpJson(base, "/api/pricing", { markSignIn: false })
+    } catch (e) {
+      if (!key) throw e
+      body = await httpJson(base, "/api/pricing", { token: key, markSignIn: false })
+    }
+    const models = new Map()
+    for (const row of pricingRows(body)) {
+      const id = row?.model_name || row?.model || row?.id
+      const price = priceOf(row, perUnit)
+      if (typeof id === "string" && id && price) models.set(id, price)
+    }
+    const got = { at: Date.now(), models }
+    pricingCache.set(base, got)
+    return got
+  } catch {
+    pricingCache.set(base, empty)
+    return empty
+  }
+}
+
+// GROK_CONV is the header xAI uses to keep a prompt cache on one conversation.
+// magpie tells chat.headers the session and strips its own conversation header
+// before the request leaves, so the plugin has to put the id back.
+const GROK_CONV = "x-grok-conv-id"
+function grokSession(input) {
+  const session = String(input?.sessionID ?? "").trim()
+  const model = input?.model?.id ?? input?.model?.api?.id ?? ""
+  if (!session || !isGrok(model)) return ""
+  return session.slice(0, 128)
+}
+function chatHeaders(input, output) {
+  const session = grokSession(input)
+  if (!session) return
+  output.headers ??= {}
+  output.headers[GROK_CONV] = session
+}
+function withGrokCache(bodyText, conv) {
+  if (!conv || typeof bodyText !== "string" || !bodyText) return bodyText
+  let body
+  try {
+    body = JSON.parse(bodyText)
+  } catch {
+    return bodyText
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body) || !isGrok(body.model) || body.prompt_cache_key) return bodyText
+  body.prompt_cache_key = conv
+  return JSON.stringify(body)
+}
+function cacheFetch(inner = globalThis.fetch) {
+  return async (url, init = {}) => {
+    const headers = new Headers(init?.headers ?? {})
+    const conv = headers.get(GROK_CONV)
+    let body = init?.body
+    if (conv && typeof body === "string" && /\/responses(?:\?|$)/.test(String(url))) body = withGrokCache(body, conv)
+    return inner(url, { ...init, body })
+  }
+}
+
 function hooks(client, id, site) {
   const baseOf = (auth) => site?.base ?? root(auth?.metadata?.baseURL)
 
   return {
+    "chat.headers": chatHeaders,
     // The name the provider row shows. Without this magpie falls back to the
     // provider id, and the row cannot be renamed in the app.
     //
@@ -724,7 +914,7 @@ function hooks(client, id, site) {
         await named(client, id, auth, base)
         // Bearer for chat / responses, x-api-key for messages: New API's relay
         // accepts either
-        return { baseURL: base + "/v1", apiKey: auth.key }
+        return { baseURL: base + "/v1", apiKey: auth.key, fetch: cacheFetch() }
       },
       // One sign-in collects, in this order: base URL, API key, optional
       // system access token (balance only), optional user id.
@@ -795,16 +985,22 @@ function hooks(client, id, site) {
           },
         },
       ],
-      // magpie's: the wallet balance and the subscriptions' remaining amount,
-      // read only when a system access token was saved
+      // magpie's: the wallet balance. A system access token also reads
+      // subscriptions; without one, the relay key's own /api/usage/token is used.
       async usage(getAuth) {
         const auth = await getAuth()
         if (auth?.type !== "api") return { error: "not signed in" }
         const base = baseOf(auth)
         if (!base) return { error: "No New API address saved with this key; sign in again" }
         const user = label(auth, base)
-        if (!balanceTokenOf(auth)) return { user }
         await named(client, id, auth, base)
+        if (!balanceTokenOf(auth)) {
+          try {
+            return { user, ...(await keyUsage(base, auth.key)) }
+          } catch {
+            return { user }
+          }
+        }
         try {
           return { user, ...(await usageOf(client, id, auth, base)) }
         } catch (e) {
@@ -823,12 +1019,14 @@ function hooks(client, id, site) {
           const listed = await fetchModels(base, auth.key)
           if (!listed || !Object.keys(listed).length) return provider.models
           const known = await knownModels()
+          const priced = await sitePricing(base, auth.key)
           const out = {}
           delete provider?.models?.[PLACEHOLDER]
           for (const m of Object.values(listed)) {
             if (!isChatModel(m)) continue
             if (!modelAllowed(m.id, site?.models, site?.exclude)) continue
-            out[m.id] = runtimeModel(m, base + "/v1", id, known.get(m.id), provider?.models?.[m.id], npmFor(m, site?.protocols))
+            const price = priced.models.get(m.id) ?? priced.models.get(String(m.id).split(/[/:]/).filter(Boolean).pop())
+            out[m.id] = runtimeModel(m, base + "/v1", id, knownFor(known, m.id), provider?.models?.[m.id], npmFor(m, site?.protocols), price)
           }
           if (!Object.keys(out).length) return provider.models
           return withProtocolAnchors(out, base + "/v1", id)
@@ -884,6 +1082,14 @@ export const _internal = {
   hostOf,
   label,
   npmOf,
+  isGrok,
+  thinks,
+  seesImage,
+  seesPdf,
+  priceOf,
+  withGrokCache,
+  knownFor,
+  canonEndpoints,
   npmFor,
   protocolOverride,
   isChatModel,

@@ -45,6 +45,14 @@ export function makeServer(overrides = {}) {
       })
     }
 
+    if (url.pathname === "/api/usage/token" || url.pathname === "/api/usage/token/") {
+      if (bearer !== RELAY_KEY) return send(401, { success: false, message: "unauthorized" })
+      return send(200, {
+        success: true,
+        data: { name: "relay", total_available: 2_500_000, total_used: 100, unlimited_quota: false, expires_at: 0 },
+      })
+    }
+
     if (url.pathname === "/api/status") {
       return send(200, {
         success: true,

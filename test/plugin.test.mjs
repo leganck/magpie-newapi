@@ -46,7 +46,12 @@ describe("helpers", () => {
     assert.equal(_internal.npmOf("grok-4"), "@ai-sdk/openai")
     assert.equal(_internal.npmOf("grok-4.7"), "@ai-sdk/openai")
     assert.equal(_internal.npmOf("xai/grok-3"), "@ai-sdk/openai")
-    assert.equal(_internal.npmOf("gemini-2.5-pro"), "@ai-sdk/google")
+    assert.equal(_internal.npmOf("grok4"), "@ai-sdk/openai")
+    assert.equal(_internal.npmOf("openai/gpt-4o"), "@ai-sdk/openai")
+    assert.equal(_internal.npmOf("vendor/claude-3-5-sonnet"), "@ai-sdk/anthropic")
+    // Gemini stays on Chat: magpie 0.1.3850 sends @ai-sdk/google down Code Assist
+    assert.equal(_internal.npmOf("gemini-2.5-pro"), "@ai-sdk/openai-compatible")
+    assert.equal(_internal.npmOf("models/gemini-2.5-pro"), "@ai-sdk/openai-compatible")
   })
 
   it("runtimeModel marks a reasoning model and fills variants", () => {
@@ -54,6 +59,16 @@ describe("helpers", () => {
     assert.equal(m.api.npm, "@ai-sdk/openai-compatible")
     assert.equal(m.capabilities.reasoning, true)
     assert.deepEqual(Object.keys(m.variants), ["low", "medium", "high"])
+    const plain = _internal.runtimeModel({ id: "gpt-4o", name: "gpt-4o" }, "https://x/v1", "newapi")
+    assert.equal(plain.capabilities.reasoning, false)
+    assert.equal(plain.capabilities.input.image, true)
+    assert.equal(plain.capabilities.input.pdf, true)
+    const claude = _internal.runtimeModel({ id: "claude-3-5-sonnet", name: "sonnet" }, "https://x/v1", "newapi")
+    assert.equal(claude.capabilities.reasoning, false)
+    assert.equal(claude.capabilities.input.pdf, true)
+    const chat = _internal.runtimeModel({ id: "deepseek-chat", name: "ds" }, "https://x/v1", "newapi")
+    assert.equal(chat.capabilities.input.image, false)
+    assert.equal(chat.capabilities.input.pdf, false)
   })
 
   it("npmFor keeps the name when the relay only lists chat", () => {
@@ -66,6 +81,10 @@ describe("helpers", () => {
     assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai", "openai-response"] }), "@ai-sdk/openai")
     // the relay named exactly one non-chat endpoint, and not chat: that wins
     assert.equal(_internal.npmFor({ id: "deepseek-chat", endpoints: ["anthropic"] }), "@ai-sdk/anthropic")
+    assert.equal(_internal.npmFor({ id: "deepseek-chat", endpoints: ["responses"] }), "@ai-sdk/openai")
+    assert.equal(_internal.npmFor({ id: "gemini-2.5-pro", endpoints: ["gemini"] }), "@ai-sdk/openai-compatible")
+    assert.equal(_internal.isChatModel({ id: "x", endpoints: ["openai-completions"] }), true)
+    assert.equal(_internal.isChatModel({ id: "x", endpoints: ["messages"] }), true)
     assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }, { "grok-*": "openai" }), "@ai-sdk/openai-compatible")
     assert.equal(_internal.npmFor({ id: "gpt-4o" }, { "gpt-4o": "openai" }), "@ai-sdk/openai-compatible")
     assert.equal(_internal.isChatModel({ id: "x", endpoints: ["embeddings"] }), false)
@@ -80,6 +99,15 @@ describe("helpers", () => {
     assert.equal(a.capabilities.output.text, false)
     assert.equal(_internal.isProtocolAnchor(a.id), true)
     assert.equal(_internal.isProtocolAnchor("grok-4"), false)
+    assert.equal(_internal.priceOf({ model_ratio: 1, completion_ratio: 4, cache_ratio: 0.5 }, 500000).input, 2)
+    assert.equal(_internal.priceOf({ model_ratio: 1, completion_ratio: 4 }, 500000).output, 8)
+    assert.equal(_internal.priceOf({ quota_type: 1, model_price: 0.1 }), undefined)
+    const cached = JSON.parse(_internal.withGrokCache(JSON.stringify({ model: "grok-4", input: "hi" }), "conv-1"))
+    assert.equal(cached.prompt_cache_key, "conv-1")
+    const other = JSON.parse(_internal.withGrokCache(JSON.stringify({ model: "gpt-4o", input: "hi" }), "conv-1"))
+    assert.equal(other.prompt_cache_key, undefined)
+    const known = new Map([["gpt-4o", { reasoning: false, limit: { context: 128000, output: 16384 } }]])
+    assert.equal(_internal.knownFor(known, "openai/gpt-4o").limit.context, 128000)
     const listed = _internal.withProtocolAnchors({ "grok-4": { id: "grok-4" } }, "https://x/v1", "newapi")
     assert.deepEqual(Object.keys(listed).filter((id) => _internal.isProtocolAnchor(id)).sort(), [
       ".newapi-protocol/anthropic",
@@ -138,11 +166,13 @@ describe("usage hook", () => {
     assert.equal(win.used, 25)
   })
 
-  it("shows only the user name when no access token is saved", async () => {
+  it("reads the relay key's own remaining quota when no access token is saved", async () => {
     const s = store({ type: "api", key: RELAY_KEY, metadata: { baseURL: base, name: "relay" } })
     const h = await NewapiPlugin(s)
     const u = await h.auth.usage(s.getAuth)
-    assert.deepEqual(u, { user: "relay" })
+    assert.equal(u.user, "relay")
+    assert.equal(u.balance, "$5.00")
+    assert.equal(u.error, undefined)
   })
 
   it("surfaces a bad access token as an error, without leaking it", async () => {

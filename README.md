@@ -147,11 +147,15 @@ magpie plugin options magpie-newapi off      # 清掉，回到单条记录
 | `anthropic` | `@ai-sdk/anthropic` | `/v1/messages` |
 | `openai-response` | `@ai-sdk/openai` | `/v1/responses` |
 | `openai` | `@ai-sdk/openai-compatible` | `/v1/chat/completions` |
-| `gemini` | `@ai-sdk/google` | `/v1beta` |
+| `gemini` | 仍走 Chat（`@ai-sdk/openai-compatible`） | `/v1/chat/completions` |
 
-按名字猜：`claude-*` → Anthropic，`gpt-*` / `o1` / `codex-*` / `chatgpt-*` / `grok-*` / `xai/*` → Responses，`gemini-*` / `google/*` → Gemini，其余 → Chat Completions。
+按名字猜：名字任意一段里的 `claude` → Anthropic，`gpt-` / `o1` / `codex-` / `chatgpt-` / `grok` / `xai/` → Responses，其余（含 `gemini-*`）→ Chat Completions。中转站写成 `responses`、`messages`、`chat`、`openai-completions` 也会认。
+
+Gemini 不默认走 `@ai-sdk/google`。magpie 0.1.3850 会把这个包当成 Code Assist，发到 `/v1/models/{id}:streamGenerateContent`，New API 不接这条路径。要原生 Gemini 得等 magpie 把这条路径改对，或中转站自己把 Chat 转到 Gemini。
 
 Grok 的服务端 prompt cache 只在 Responses API 上（`prompt_cache_key`）。走 `/v1/chat/completions` 时 `cached_tokens` 一直是 0，所以 `grok-*` 默认走 `/v1/responses`。中转站只声明了 `openai` 时也是这样；要改回 Chat，在芯片上右键选 OpenAI，不必写 JSON。中转站必须把 `/v1/responses` 转到 xAI，否则请求会 404。
+
+同一段对话里，插件把 magpie 的会话 id 写成请求头 `x-grok-conv-id`，并在 Responses 正文里补上 `prompt_cache_key`。没有会话 id（例如单次测试）就不写，避免每次换一把钥匙把缓存打散。
 
 `protocols` 仍可用来改默认（「自动」），页面上的选择优先于它：
 
@@ -165,7 +169,11 @@ Grok 的服务端 prompt cache 只在 Responses API 上（`prompt_cache_key`）�
 
 例子：某站点把 `gpt-6-sol` 标成只支持 `openai`，默认仍按名字走 `/v1/responses`，右键可以改成 Chat；`claude-*` 标了 `anthropic` 就走 `/v1/messages`。
 
-**models.dev 只用于补全元数据**：上下文/输出长度、是否推理、推理档位、思考字段（`interleaved`）。每天最多取一次，缓存在本地；取不到就按名字判断，不影响模型可用性。协议不依赖 models.dev。
+**models.dev 只用于补全元数据**：上下文/输出长度、是否推理、推理档位、思考字段（`interleaved`）。中转站 id 带厂商前缀（`openai/gpt-4o`）时会先剥掉再查。每天最多取一次，缓存在本地；取不到就按名字判断，不影响模型可用性。协议不依赖 models.dev。
+
+站点若公开了 `GET /api/pricing`，倍率会换成 magpie 的「美元 / 百万 token」（`quota_per_unit` 默认 500000 时，倍率 1 是 $2 / 1M）。没有这张表，或按次计价，价格就留空。
+
+只贴了 `sk-`、没有系统访问令牌时，余额走 `GET /api/usage/token`。站点没有这个接口就只显示账号名。订阅明细仍要系统访问令牌。
 
 ## 凭据存在哪
 
