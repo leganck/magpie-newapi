@@ -40,6 +40,11 @@ describe("helpers", () => {
     assert.equal(_internal.npmOf("gpt-4o"), "@ai-sdk/openai")
     assert.equal(_internal.npmOf("o3-mini"), "@ai-sdk/openai")
     assert.equal(_internal.npmOf("deepseek-chat"), "@ai-sdk/openai-compatible")
+    // Grok's prompt cache only exists on the Responses API
+    assert.equal(_internal.npmOf("grok-4"), "@ai-sdk/openai")
+    assert.equal(_internal.npmOf("grok-4.7"), "@ai-sdk/openai")
+    assert.equal(_internal.npmOf("xai/grok-3"), "@ai-sdk/openai")
+    assert.equal(_internal.npmOf("gemini-2.5-pro"), "@ai-sdk/google")
   })
 
   it("runtimeModel marks a reasoning model and fills variants", () => {
@@ -53,6 +58,13 @@ describe("helpers", () => {
     assert.equal(_internal.npmFor({ id: "claude-x", endpoints: ["openai"] }), "@ai-sdk/openai-compatible")
     assert.equal(_internal.npmFor({ id: "gpt-5-codex", endpoints: ["openai-response"] }), "@ai-sdk/openai")
     assert.equal(_internal.npmFor({ id: "claude-3-5-sonnet" }), "@ai-sdk/anthropic")
+    // grok keeps Responses when the relay also lists the chat endpoint
+    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai", "openai-response"] }), "@ai-sdk/openai")
+    // a relay that only speaks chat still wins: the name cannot invent an endpoint
+    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }), "@ai-sdk/openai-compatible")
+    // an explicit protocols map overrides both the name and the relay hint
+    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }, { "grok-*": "openai-response" }), "@ai-sdk/openai")
+    assert.equal(_internal.npmFor({ id: "gpt-4o" }, { "gpt-4o": "openai" }), "@ai-sdk/openai-compatible")
     assert.equal(_internal.isChatModel({ id: "x", endpoints: ["embeddings"] }), false)
     assert.equal(_internal.isChatModel({ id: "x" }), true)
   })

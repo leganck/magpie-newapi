@@ -46,6 +46,7 @@ const SLOTS = 6
 const CHAT = "@ai-sdk/openai-compatible"
 const MESSAGES = "@ai-sdk/anthropic"
 const RESPONSES = "@ai-sdk/openai"
+const GEMINI = "@ai-sdk/google"
 const TIMEOUT = 15_000
 const DAY = 24 * 3600
 
@@ -161,31 +162,77 @@ async function httpJson(base, path, { token, userId, body, method = "GET", heade
 // =============================================================================
 
 // npmOf is the AI SDK package a model id suggests: Claude on /v1/messages,
-// OpenAI's on /v1/responses, the rest on /v1/chat/completions. New API serves
-// all three, and its own /v1/models may say which of them a model supports
-// (supported_endpoint_types: "openai", "openai-response", "anthropic",
-// "gemini", …), which npmFor prefers over this guess.
+// OpenAI's and xAI Grok on /v1/responses, Gemini on the Google SDK, the rest
+// on /v1/chat/completions. New API serves all of them, and its own /v1/models
+// may say which a model supports (supported_endpoint_types: "openai",
+// "openai-response", "anthropic", "gemini", …), which npmFor prefers over
+// this guess.
+//
+// Grok's server-side prompt cache only exists on the Responses API
+// (prompt_cache_key). Chat Completions never reports cached_tokens, so a
+// grok-* id must not fall through to the chat default.
 function npmOf(id) {
   const s = String(id).toLowerCase()
   if (/^claude-/.test(s) || s.startsWith("anthropic/")) return MESSAGES
-  if (/^(gpt-|o\d|codex-|chatgpt-)/.test(s)) return RESPONSES
+  if (/^(gpt-|o\d|codex-|chatgpt-|grok-)/.test(s) || s.startsWith("xai/") || s.startsWith("x-ai/")) return RESPONSES
+  if (/^gemini-/.test(s) || s.startsWith("google/")) return GEMINI
   return CHAT
 }
 
-// npmFor is the endpoint a model is spoken to on. The relay's own endpoint
-// hint wins when it has one; the name is the fallback. A model that lists only
-// non-chat endpoints (embeddings, image generation, …) is not a chat model and
-// is dropped by the caller.
+// npmFor is the endpoint a model is spoken to on. An explicit protocols
+// override wins, then the relay's own endpoint hint, then the name. A model
+// that lists only non-chat endpoints (embeddings, image generation, …) is not
+// a chat model and is dropped by the caller.
+//
+// A name that wants Responses (gpt-*, grok-*, …) keeps that preference when
+// the relay lists both "openai" and "openai-response". Taking the chat
+// endpoint just because it is also listed drops prompt caching for nothing.
 const CHAT_ENDPOINTS = ["openai", "openai-response", "anthropic", "gemini"]
-function npmFor(m) {
+const NPM_OF_ENDPOINT = {
+  anthropic: MESSAGES,
+  "openai-response": RESPONSES,
+  gemini: GEMINI,
+  openai: CHAT,
+}
+function endpointOf(npm) {
+  if (npm === MESSAGES) return "anthropic"
+  if (npm === RESPONSES) return "openai-response"
+  if (npm === GEMINI) return "gemini"
+  return "openai"
+}
+function npmFor(m, protocols) {
+  const forced = protocolOverride(m.id, protocols)
+  if (forced) return forced
   const preferred = npmOf(m.id)
   const eps = Array.isArray(m.endpoints) ? m.endpoints : []
   if (!eps.length) return preferred
-  const want = preferred === MESSAGES ? "anthropic" : preferred === RESPONSES ? "openai-response" : "openai"
+  const want = endpointOf(preferred)
   if (eps.includes(want)) return preferred
   if (eps.includes("anthropic")) return MESSAGES
   if (eps.includes("openai-response")) return RESPONSES
+  if (eps.includes("gemini")) return GEMINI
   return CHAT
+}
+
+// protocolOverride maps a model id through options.protocols. A pattern is an
+// exact id, a trailing-* prefix, or /regex/. The value is an endpoint name
+// (openai, openai-response, anthropic, gemini) or an AI SDK package. Unknown
+// values are ignored so a typo cannot take a model off a working endpoint.
+function protocolOverride(id, protocols) {
+  if (!protocols || typeof protocols !== "object" || Array.isArray(protocols)) return
+  let hit
+  for (const [pat, npm] of Object.entries(protocols)) {
+    if (typeof pat !== "string" || !patternHit(pat, id)) continue
+    const resolved = resolveNpm(npm)
+    if (resolved) hit = resolved
+  }
+  return hit
+}
+function resolveNpm(value) {
+  if (typeof value !== "string") return
+  const v = value.trim()
+  if (NPM_OF_ENDPOINT[v]) return NPM_OF_ENDPOINT[v]
+  if (v === CHAT || v === MESSAGES || v === RESPONSES || v === GEMINI) return v
 }
 
 const isChatModel = (m) => {
@@ -202,7 +249,7 @@ const variantsOf = (levels) => Object.fromEntries(levels.map((l) => [l, {}]))
 function runtimeModel(m, url, providerID, known, was, npmOverride) {
   const npm = npmOverride ?? npmFor(m)
   const kept = was?.variants && typeof was.variants === "object" && Object.keys(was.variants).length ? was.variants : undefined
-  const reasoning = known ? known.reasoning : !!kept || npm !== CHAT || /think|reason|^o\d|gpt-5|qwq|r1/i.test(m.id)
+  const reasoning = known ? known.reasoning : !!kept || npm !== CHAT || /think|reason|^o\d|gpt-5|qwq|r1|grok/i.test(m.id)
   const levels = known?.levels?.length ? known.levels : undefined
   return {
     id: m.id,
@@ -458,21 +505,45 @@ function stringList(v) {
 // modelAllowed says whether a model id passes a site's allow/deny lists. A
 // pattern written /like-this/ is a regular expression; anything else is an
 // exact id or a trailing-* prefix.
-function modelAllowed(id, allow, deny) {
-  const hit = (pat) => {
-    if (pat.startsWith("/") && pat.endsWith("/") && pat.length > 2) {
-      try {
-        return new RegExp(pat.slice(1, -1), "i").test(id)
-      } catch {
-        return false
-      }
+// patternHit matches a model id against one pattern: /like-this/ is a regular
+// expression, a trailing * is a prefix, anything else is an exact id.
+function patternHit(pat, id) {
+  if (typeof pat !== "string" || !pat) return false
+  if (pat.startsWith("/") && pat.endsWith("/") && pat.length > 2) {
+    try {
+      return new RegExp(pat.slice(1, -1), "i").test(id)
+    } catch {
+      return false
     }
-    if (pat.endsWith("*")) return id.toLowerCase().startsWith(pat.slice(0, -1).toLowerCase())
-    return id === pat
   }
-  if (deny?.length && deny.some(hit)) return false
-  if (allow?.length) return allow.some(hit)
+  if (pat.endsWith("*")) return id.toLowerCase().startsWith(pat.slice(0, -1).toLowerCase())
+  return id === pat
+}
+
+function modelAllowed(id, allow, deny) {
+  if (deny?.length && deny.some((pat) => patternHit(pat, id))) return false
+  if (allow?.length) return allow.some((pat) => patternHit(pat, id))
   return true
+}
+
+// protocolsOf keeps only entries whose value names a known endpoint or SDK
+// package. A bad entry is dropped rather than applied, and reported once.
+function protocolsOf(value, why) {
+  if (value == null) return
+  if (typeof value !== "object" || Array.isArray(value)) {
+    why && why("protocols must be an object of pattern → endpoint")
+    return
+  }
+  const out = {}
+  for (const [pat, npm] of Object.entries(value)) {
+    if (typeof pat !== "string" || !pat.trim()) continue
+    if (!resolveNpm(npm)) {
+      why && why(`protocols["${pat}"] is not a known endpoint; left out`)
+      continue
+    }
+    out[pat.trim()] = typeof npm === "string" ? npm.trim() : npm
+  }
+  return Object.keys(out).length ? out : undefined
 }
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/
@@ -521,7 +592,9 @@ function sitesOf(options, tell) {
     // combination"), either an allow list or a deny list
     const models = stringList(s.models)
     const exclude = stringList(s.exclude ?? s.excludeModels)
-    out.push({ id, name, base, models, exclude })
+    // per-site protocol override; falls back to the plugin-wide options.protocols
+    const protocols = protocolsOf(s.protocols, why) ?? protocolsOf(options?.protocols, why)
+    out.push({ id, name, base, models, exclude, protocols })
   }
   return out
 }
@@ -695,7 +768,7 @@ function hooks(client, id, site) {
           for (const m of Object.values(listed)) {
             if (!isChatModel(m)) continue
             if (!modelAllowed(m.id, site?.models, site?.exclude)) continue
-            out[m.id] = runtimeModel(m, base + "/v1", id, known.get(m.id), provider?.models?.[m.id])
+            out[m.id] = runtimeModel(m, base + "/v1", id, known.get(m.id), provider?.models?.[m.id], npmFor(m, site?.protocols))
           }
           return out
         } catch (e) {
@@ -719,17 +792,20 @@ function offered(sites, i) {
   return sites[i] ?? sites[0] ?? null
 }
 
-function providerFor(client, sites, i) {
+function providerFor(client, sites, i, protocols) {
   const site = offered(sites, i)
-  return hooks(client, site?.id ?? ID, site)
+  // the default provider has no site of its own; it still honours a plugin-wide
+  // protocols map, so a single-provider install can force an endpoint too
+  const withProtocols = site ? site : protocols ? { protocols } : null
+  return hooks(client, site?.id ?? ID, withProtocols)
 }
 
 export async function NewapiPlugin({ client } = {}, options) {
-  return providerFor(client, sitesOf(options, false), 0)
+  return providerFor(client, sitesOf(options, false), 0, protocolsOf(options?.protocols))
 }
 
 const slot = (i) => async ({ client } = {}, options) => {
-  return providerFor(client, sitesOf(options, i === 0), i)
+  return providerFor(client, sitesOf(options, i === 0), i, protocolsOf(options?.protocols))
 }
 
 export const NewapiSite1 = slot(0)
@@ -748,6 +824,7 @@ export const _internal = {
   label,
   npmOf,
   npmFor,
+  protocolOverride,
   isChatModel,
   runtimeModel,
   fetchModels,

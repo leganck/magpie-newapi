@@ -102,13 +102,26 @@ The plugin names the row: the default provider is **New API**, and `sites[].name
 
 ## Protocols
 
-The **plugin** picks the endpoint (magpie uses the `api.npm` / `api.url` each model carries). Precedence: the relay's own `supported_endpoint_types` from `GET /v1/models` (`openai`, `openai-response`, `anthropic`, `gemini`, …), then the model name.
+The **plugin** picks the endpoint (magpie uses the `api.npm` / `api.url` each model carries). Precedence:
+
+1. An explicit override: `options.protocols`, or a site's own `protocols` (the site wins). A key is a model pattern (exact id, `grok-*` prefix, or `/regex/`); the value is an endpoint name or an AI SDK package. A value that names nothing known is dropped.
+2. The relay's own `supported_endpoint_types` from `GET /v1/models` (`openai`, `openai-response`, `anthropic`, `gemini`, …). When the name's preferred endpoint is in that list it is kept, so a `gpt-*` / `grok-*` that the relay lists as both `openai` and `openai-response` still goes to Responses.
+3. The model name, when the relay says nothing.
 
 | endpoint | AI SDK package | path |
 | --- | --- | --- |
 | `anthropic` | `@ai-sdk/anthropic` | `/v1/messages` |
 | `openai-response` | `@ai-sdk/openai` | `/v1/responses` |
 | `openai` | `@ai-sdk/openai-compatible` | `/v1/chat/completions` |
+| `gemini` | `@ai-sdk/google` | `/v1beta` |
+
+By name: `claude-*` → Anthropic, `gpt-*` / `o1` / `codex-*` / `chatgpt-*` / `grok-*` / `xai/*` → Responses, `gemini-*` / `google/*` → Gemini, anything else → Chat Completions.
+
+Grok's server-side prompt cache exists only on the Responses API (`prompt_cache_key`); Chat Completions never reports `cached_tokens`, so `grok-*` defaults to `/v1/responses`. A relay that lists only `openai` is not given an endpoint it did not advertise. Force it, once that relay actually forwards `/v1/responses`:
+
+```json
+{ "protocols": { "grok-*": "openai-response" } }
+```
 
 Models that only list non-chat endpoints (`embeddings`, `image-generation`, …) are dropped.
 

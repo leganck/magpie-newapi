@@ -121,6 +121,7 @@ magpie plugin options magpie-newapi off      # 清掉，回到单条记录
 | `url` | 站点地址。**可省略**——省略时这个 provider 只定义「名称 + 模型组合」，每个账号登录时自己填地址 |
 | `models` | 只暴露匹配的模型。支持精确 id、`claude-*` 前缀、`/正则/` |
 | `exclude` | 排除匹配的模型（优先级高于 `models`） |
+| `protocols` | 按模型强制协议，见下面「模型与协议」。不写就用插件级 `options.protocols` |
 
 所以想要「同一个站点，Claude 一行、Codex 一行」，就是两条 `sites`（可以同一个 `url`，也可以都不写 `url` 让账号自己带地址）。
 
@@ -134,14 +135,26 @@ magpie plugin options magpie-newapi off      # 清掉，回到单条记录
 
 优先级：
 
-1. **中转站自己的提示**：`GET /v1/models` 里每个模型的 `supported_endpoint_types`（`openai` / `openai-response` / `anthropic` / `gemini` …）。
-2. 没有提示时按模型名猜。
+1. **显式覆盖**：`options.protocols`，或某个 site 自己的 `protocols`（site 优先）。键是模型匹配（精确 id、`grok-*` 前缀、`/正则/`），值是端点名或 AI SDK 包名。写错的值会被丢掉，不会把模型从可用端点上拽走。
+2. **中转站自己的提示**：`GET /v1/models` 里每个模型的 `supported_endpoint_types`（`openai` / `openai-response` / `anthropic` / `gemini` …）。名字想要的端点如果也在列表里，就用它；两边都列了 `openai` 和 `openai-response` 时，`gpt-*` / `grok-*` 仍走 Responses，不会因为也支持 chat 就丢掉缓存。
+3. 都没有时按模型名猜。
 
 | 端点 | AI SDK 包 | 路径 |
 | --- | --- | --- |
 | `anthropic` | `@ai-sdk/anthropic` | `/v1/messages` |
 | `openai-response` | `@ai-sdk/openai` | `/v1/responses` |
 | `openai` | `@ai-sdk/openai-compatible` | `/v1/chat/completions` |
+| `gemini` | `@ai-sdk/google` | `/v1beta` |
+
+按名字猜：`claude-*` → Anthropic，`gpt-*` / `o1` / `codex-*` / `chatgpt-*` / `grok-*` / `xai/*` → Responses，`gemini-*` / `google/*` → Gemini，其余 → Chat Completions。
+
+Grok 的服务端 prompt cache 只在 Responses API 上（`prompt_cache_key`）。走 `/v1/chat/completions` 时 `cached_tokens` 一直是 0，所以 `grok-*` 默认走 `/v1/responses`。中转站如果只声明了 `openai`，插件不会替它发明一个 Responses 端点；这种站点用 `protocols` 强制：
+
+```json
+{ "protocols": { "grok-*": "openai-response" } }
+```
+
+单条记录模式把这段写在插件 options 顶层；站点模式可以写在某个 site 里，只影响那一行。强制之后，中转站自己也必须把 `/v1/responses` 转到 xAI，否则请求会 404。
 
 只支持非对话端点（`embeddings`、`image-generation`、`jina-rerank`、`openai-video` …）的模型会被过滤掉，不出现在模型列表里。
 
