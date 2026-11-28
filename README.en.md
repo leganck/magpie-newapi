@@ -102,11 +102,16 @@ The plugin names the row: the default provider is **New API**, and `sites[].name
 
 ## Protocols
 
-The **plugin** picks the endpoint (magpie uses the `api.npm` / `api.url` each model carries). Precedence:
+Right-click a model chip and choose **Asked on** (协议). That is magpie's own menu, the same one the sub2api plugin shows. The pick is saved with the provider and that model is then asked on that path. Auto is the default below.
 
-1. An explicit override: `options.protocols`, or a site's own `protocols` (the site wins). A key is a model pattern (exact id, `grok-*` prefix, or `/regex/`); the value is an endpoint name or an AI SDK package. A value that names nothing known is dropped.
-2. The relay's own `supported_endpoint_types` from `GET /v1/models` (`openai`, `openai-response`, `anthropic`, `gemini`, …). When the name's preferred endpoint is in that list it is kept, so a `gpt-*` / `grok-*` that the relay lists as both `openai` and `openai-response` still goes to Responses.
-3. The model name, when the relay says nothing.
+The menu appears only when the provider has two or more API addresses. This plugin always advertises Chat, Responses and Anthropic (extra audio-only anchors that never show up in the model list), so once models have been fetched every chip can change protocol. The relay must actually forward the path, or the call 404s.
+
+The default, which Auto uses, is still the plugin's `api.npm` / `api.url`:
+
+1. An explicit override: `options.protocols`, or a site's own `protocols` (the site wins). A key is a model pattern (exact id, `grok-*` prefix, or `/regex/`); the value is an endpoint name or an AI SDK package. A value that names nothing known is dropped. Skip this when the page can pick.
+2. The model name. A relay that lists only `openai` no longer collapses `gpt-*` / `grok-*` / `claude-*` to Chat — that left the provider with one API, and the chip menu had nothing to pick.
+3. A relay that lists exactly one non-chat endpoint, and not chat, wins over the name.
+4. When the name's preferred endpoint is also in `supported_endpoint_types`, it is kept, so a `gpt-*` / `grok-*` listed as both `openai` and `openai-response` still goes to Responses.
 
 | endpoint | AI SDK package | path |
 | --- | --- | --- |
@@ -117,7 +122,9 @@ The **plugin** picks the endpoint (magpie uses the `api.npm` / `api.url` each mo
 
 By name: `claude-*` → Anthropic, `gpt-*` / `o1` / `codex-*` / `chatgpt-*` / `grok-*` / `xai/*` → Responses, `gemini-*` / `google/*` → Gemini, anything else → Chat Completions.
 
-Grok's server-side prompt cache exists only on the Responses API (`prompt_cache_key`); Chat Completions never reports `cached_tokens`, so `grok-*` defaults to `/v1/responses`. A relay that lists only `openai` is not given an endpoint it did not advertise. Force it, once that relay actually forwards `/v1/responses`:
+Grok's server-side prompt cache exists only on the Responses API (`prompt_cache_key`); Chat Completions never reports `cached_tokens`, so `grok-*` defaults to `/v1/responses` even when the relay lists only `openai`. Switch one model back to Chat from the chip menu; no JSON required. The relay must forward `/v1/responses` to xAI, or the call 404s.
+
+`protocols` still changes the Auto default. A pick in the page wins over it:
 
 ```json
 { "protocols": { "grok-*": "openai-response" } }

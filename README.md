@@ -131,13 +131,16 @@ magpie plugin options magpie-newapi off      # 清掉，回到单条记录
 
 ## 模型与协议
 
-协议由**插件**决定（magpie 不替插件选）：每个模型对象都带 `api.npm` / `api.url`，magpie 照着发。
+在供应商的模型芯片上**右键**，选「协议」（英文界面是 Asked on）。这是 magpie 自己的菜单，和 sub2api 插件用的是同一个。选中的协议随保存写入，之后这个模型就走你选的那条路径。选「自动」则回到下面的默认。
 
-优先级：
+菜单要供应商同时挂着两种以上协议才会出现。插件会带上 Chat、Responses、Anthropic 三个地址（多出来的是只出音频、不会出现在模型列表里的占位），所以登录拉到模型之后，每个芯片都能改协议。中转站自己必须真的转发那条路径，否则请求会 404。
 
-1. **显式覆盖**：`options.protocols`，或某个 site 自己的 `protocols`（site 优先）。键是模型匹配（精确 id、`grok-*` 前缀、`/正则/`），值是端点名或 AI SDK 包名。写错的值会被丢掉，不会把模型从可用端点上拽走。
-2. **中转站自己的提示**：`GET /v1/models` 里每个模型的 `supported_endpoint_types`（`openai` / `openai-response` / `anthropic` / `gemini` …）。名字想要的端点如果也在列表里，就用它；两边都列了 `openai` 和 `openai-response` 时，`gpt-*` / `grok-*` 仍走 Responses，不会因为也支持 chat 就丢掉缓存。
-3. 都没有时按模型名猜。
+默认协议仍由插件决定（每个模型的 `api.npm` / `api.url`），「自动」用的就是它：
+
+1. **显式覆盖**：`options.protocols`，或某个 site 自己的 `protocols`（site 优先）。键是模型匹配（精确 id、`grok-*` 前缀、`/正则/`），值是端点名或 AI SDK 包名。写错的值会被丢掉，不会把模型从可用端点上拽走。页面里能选的话，不必写这段。
+2. **模型名**。中转站只声明了 `openai` 时不再把 `gpt-*` / `grok-*` / `claude-*` 收成 Chat，否则供应商只剩一个协议，右键菜单就没有「协议」。
+3. 中转站如果**只**声明了一个非 chat 端点（例如只写了 `anthropic`，没有 `openai`），用那个端点，不跟名字争。
+4. 名字想要的端点如果也在 `supported_endpoint_types` 里，就用它。两边都列了 `openai` 和 `openai-response` 时，`gpt-*` / `grok-*` 仍走 Responses。
 
 | 端点 | AI SDK 包 | 路径 |
 | --- | --- | --- |
@@ -148,17 +151,19 @@ magpie plugin options magpie-newapi off      # 清掉，回到单条记录
 
 按名字猜：`claude-*` → Anthropic，`gpt-*` / `o1` / `codex-*` / `chatgpt-*` / `grok-*` / `xai/*` → Responses，`gemini-*` / `google/*` → Gemini，其余 → Chat Completions。
 
-Grok 的服务端 prompt cache 只在 Responses API 上（`prompt_cache_key`）。走 `/v1/chat/completions` 时 `cached_tokens` 一直是 0，所以 `grok-*` 默认走 `/v1/responses`。中转站如果只声明了 `openai`，插件不会替它发明一个 Responses 端点；这种站点用 `protocols` 强制：
+Grok 的服务端 prompt cache 只在 Responses API 上（`prompt_cache_key`）。走 `/v1/chat/completions` 时 `cached_tokens` 一直是 0，所以 `grok-*` 默认走 `/v1/responses`。中转站只声明了 `openai` 时也是这样；要改回 Chat，在芯片上右键选 OpenAI，不必写 JSON。中转站必须把 `/v1/responses` 转到 xAI，否则请求会 404。
+
+`protocols` 仍可用来改默认（「自动」），页面上的选择优先于它：
 
 ```json
 { "protocols": { "grok-*": "openai-response" } }
 ```
 
-单条记录模式把这段写在插件 options 顶层；站点模式可以写在某个 site 里，只影响那一行。强制之后，中转站自己也必须把 `/v1/responses` 转到 xAI，否则请求会 404。
+单条记录模式把这段写在插件 options 顶层；站点模式可以写在某个 site 里，只影响那一行。
 
 只支持非对话端点（`embeddings`、`image-generation`、`jina-rerank`、`openai-video` …）的模型会被过滤掉，不出现在模型列表里。
 
-例子：某站点把 `gpt-6-sol` 标成只支持 `openai`，插件就走 `/v1/chat/completions`（而不是按名字猜的 `/v1/responses`）；`claude-*` 标了 `anthropic` 就走 `/v1/messages`。
+例子：某站点把 `gpt-6-sol` 标成只支持 `openai`，默认仍按名字走 `/v1/responses`，右键可以改成 Chat；`claude-*` 标了 `anthropic` 就走 `/v1/messages`。
 
 **models.dev 只用于补全元数据**：上下文/输出长度、是否推理、推理档位、思考字段（`interleaved`）。每天最多取一次，缓存在本地；取不到就按名字判断，不影响模型可用性。协议不依赖 models.dev。
 

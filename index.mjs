@@ -180,13 +180,19 @@ function npmOf(id) {
 }
 
 // npmFor is the endpoint a model is spoken to on. An explicit protocols
-// override wins, then the relay's own endpoint hint, then the name. A model
-// that lists only non-chat endpoints (embeddings, image generation, …) is not
-// a chat model and is dropped by the caller.
+// override wins, then the name, unless the relay lists exactly one non-chat
+// endpoint and not chat — that is the relay saying the name is wrong.
 //
-// A name that wants Responses (gpt-*, grok-*, …) keeps that preference when
-// the relay lists both "openai" and "openai-response". Taking the chat
-// endpoint just because it is also listed drops prompt caching for nothing.
+// A list of only "openai" does not force chat. magpie's model-chip menu
+// (协议 / Asked on) appears only when the provider has two or more API
+// addresses, and those addresses come from the models' packages. Collapsing
+// every model to chat because the relay omitted openai-response hid that
+// menu, which is how a person picks the protocol in the page. The name's
+// default still stands; the page can switch one model back to chat.
+//
+// A name that wants Responses (gpt-*, grok-*, …) also keeps that when the
+// relay lists both "openai" and "openai-response". Taking chat just because
+// it is also listed drops prompt caching for nothing.
 const CHAT_ENDPOINTS = ["openai", "openai-response", "anthropic", "gemini"]
 const NPM_OF_ENDPOINT = {
   anthropic: MESSAGES,
@@ -208,10 +214,9 @@ function npmFor(m, protocols) {
   if (!eps.length) return preferred
   const want = endpointOf(preferred)
   if (eps.includes(want)) return preferred
-  if (eps.includes("anthropic")) return MESSAGES
-  if (eps.includes("openai-response")) return RESPONSES
-  if (eps.includes("gemini")) return GEMINI
-  return CHAT
+  const specific = eps.filter((e) => e !== "openai" && Object.hasOwn(NPM_OF_ENDPOINT, e))
+  if (specific.length === 1 && !eps.includes("openai")) return NPM_OF_ENDPOINT[specific[0]]
+  return preferred
 }
 
 // protocolOverride maps a model id through options.protocols. A pattern is an
@@ -256,6 +261,10 @@ function runtimeModel(m, url, providerID, known, was, npmOverride) {
     providerID,
     name: m.name,
     api: { id: m.id, url, npm },
+    // other packages this relay can be asked on. magpie 0.1.39+ reads `also`
+    // and offers each of them in the model-chip menu; 0.1.3850 ignores the
+    // field, which is why protocolAnchor still lists one model per package.
+    also: [CHAT, RESPONSES, MESSAGES].filter((x) => x !== npm),
     status: "active",
     headers: {},
     options: {},
@@ -273,6 +282,57 @@ function runtimeModel(m, url, providerID, known, was, npmOverride) {
     release_date: "",
     variants: !reasoning ? {} : levels ? variantsOf(levels) : (kept ?? variantsOf(LEVELS)),
   }
+}
+
+// PROTOCOL_ANCHORS keep Chat, Responses and Anthropic on the provider even
+// when the account's list is one family. magpie draws 协议 on a model chip
+// only when the provider has two or more of those addresses, and on 0.1.3850
+// an address exists only when some listed model uses that package.
+//
+// Each anchor gives audio and nothing else, so pluginTalks leaves it out of
+// every chat list (the chips, the agents' pickers). Its package still sets
+// the provider's URL. A person never picks the anchor; they right-click a
+// real model and choose the protocol, which magpie then sends on that path.
+const PROTOCOL_ANCHORS = [
+  ["chat", CHAT],
+  ["responses", RESPONSES],
+  ["anthropic", MESSAGES],
+]
+const anchorId = (kind) => `.newapi-protocol/${kind}`
+const isProtocolAnchor = (id) => String(id).startsWith(".newapi-protocol/")
+
+function protocolAnchor(kind, npm, url, providerID) {
+  const id = anchorId(kind)
+  return {
+    id,
+    providerID,
+    name: id,
+    api: { id, url, npm },
+    status: "active",
+    headers: {},
+    options: {},
+    cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+    limit: { context: 0, output: 0 },
+    capabilities: {
+      temperature: false,
+      reasoning: false,
+      attachment: false,
+      toolcall: false,
+      input: { text: false, image: false, audio: true, video: false, pdf: false },
+      output: { text: false, image: false, audio: true, video: false, pdf: false },
+    },
+    release_date: "",
+    variants: {},
+  }
+}
+
+function withProtocolAnchors(models, url, providerID) {
+  const out = { ...models }
+  for (const [kind, npm] of PROTOCOL_ANCHORS) {
+    const id = anchorId(kind)
+    if (!out[id]) out[id] = protocolAnchor(kind, npm, url, providerID)
+  }
+  return out
 }
 
 // MODELS_DEV is models.dev's catalogue, asked at most once a day and kept on
@@ -646,7 +706,7 @@ function hooks(client, id, site) {
     async config(config) {
       config.provider ??= {}
       const was = config.provider[id] ?? {}
-      const kept = Object.fromEntries(Object.entries(was.models ?? {}).filter(([k]) => k !== PLACEHOLDER))
+      const kept = Object.fromEntries(Object.entries(was.models ?? {}).filter(([k]) => k !== PLACEHOLDER && !isProtocolAnchor(k)))
       config.provider[id] = {
         ...was,
         name: site?.name ?? "New API",
@@ -770,7 +830,8 @@ function hooks(client, id, site) {
             if (!modelAllowed(m.id, site?.models, site?.exclude)) continue
             out[m.id] = runtimeModel(m, base + "/v1", id, known.get(m.id), provider?.models?.[m.id], npmFor(m, site?.protocols))
           }
-          return out
+          if (!Object.keys(out).length) return provider.models
+          return withProtocolAnchors(out, base + "/v1", id)
         } catch (e) {
           if (e?.signIn) throw e
           return provider.models
@@ -826,6 +887,9 @@ export const _internal = {
   npmFor,
   protocolOverride,
   isChatModel,
+  isProtocolAnchor,
+  protocolAnchor,
+  withProtocolAnchors,
   runtimeModel,
   fetchModels,
   usageOf,

@@ -6,6 +6,8 @@ import { makeServer, listen, RELAY_KEY, USER } from "./mock-server.mjs"
 
 // A fake magpie account store: the plugin's client.auth.set writes here, and a
 // getAuth helper reads the current account back, exactly as magpie scopes it.
+const visible = (got) => Object.keys(got).filter((id) => !_internal.isProtocolAnchor(id))
+
 function store(initial = {}) {
   let current = initial
   return {
@@ -54,19 +56,36 @@ describe("helpers", () => {
     assert.deepEqual(Object.keys(m.variants), ["low", "medium", "high"])
   })
 
-  it("npmFor follows the relay's endpoint hint over the name", () => {
-    assert.equal(_internal.npmFor({ id: "claude-x", endpoints: ["openai"] }), "@ai-sdk/openai-compatible")
+  it("npmFor keeps the name when the relay only lists chat", () => {
+    // a chat-only advertisement must not hide Responses: that is what makes
+    // magpie's model-chip protocol menu disappear
+    assert.equal(_internal.npmFor({ id: "claude-x", endpoints: ["openai"] }), "@ai-sdk/anthropic")
+    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }), "@ai-sdk/openai")
     assert.equal(_internal.npmFor({ id: "gpt-5-codex", endpoints: ["openai-response"] }), "@ai-sdk/openai")
     assert.equal(_internal.npmFor({ id: "claude-3-5-sonnet" }), "@ai-sdk/anthropic")
-    // grok keeps Responses when the relay also lists the chat endpoint
     assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai", "openai-response"] }), "@ai-sdk/openai")
-    // a relay that only speaks chat still wins: the name cannot invent an endpoint
-    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }), "@ai-sdk/openai-compatible")
-    // an explicit protocols map overrides both the name and the relay hint
-    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }, { "grok-*": "openai-response" }), "@ai-sdk/openai")
+    // the relay named exactly one non-chat endpoint, and not chat: that wins
+    assert.equal(_internal.npmFor({ id: "deepseek-chat", endpoints: ["anthropic"] }), "@ai-sdk/anthropic")
+    assert.equal(_internal.npmFor({ id: "grok-4", endpoints: ["openai"] }, { "grok-*": "openai" }), "@ai-sdk/openai-compatible")
     assert.equal(_internal.npmFor({ id: "gpt-4o" }, { "gpt-4o": "openai" }), "@ai-sdk/openai-compatible")
     assert.equal(_internal.isChatModel({ id: "x", endpoints: ["embeddings"] }), false)
     assert.equal(_internal.isChatModel({ id: "x" }), true)
+  })
+
+  it("protocol anchors speak audio only, so the chat list leaves them out", () => {
+    const a = _internal.protocolAnchor("responses", "@ai-sdk/openai", "https://x/v1", "newapi")
+    assert.equal(a.id, ".newapi-protocol/responses")
+    assert.equal(a.api.npm, "@ai-sdk/openai")
+    assert.equal(a.capabilities.output.audio, true)
+    assert.equal(a.capabilities.output.text, false)
+    assert.equal(_internal.isProtocolAnchor(a.id), true)
+    assert.equal(_internal.isProtocolAnchor("grok-4"), false)
+    const listed = _internal.withProtocolAnchors({ "grok-4": { id: "grok-4" } }, "https://x/v1", "newapi")
+    assert.deepEqual(Object.keys(listed).filter((id) => _internal.isProtocolAnchor(id)).sort(), [
+      ".newapi-protocol/anthropic",
+      ".newapi-protocol/chat",
+      ".newapi-protocol/responses",
+    ])
   })
 
   it("balanceTokenOf reads only a non-empty metadata.balanceToken", () => {
@@ -81,7 +100,8 @@ describe("models hook", () => {
     const h = await NewapiPlugin(store())
     const got = await h.provider.models({ models: {} }, { auth: { type: "api", key: RELAY_KEY, metadata: { baseURL: base } } })
     // embeddings-only model is dropped; the rest keep their endpoint hint
-    assert.deepEqual(Object.keys(got).sort(), ["claude-3-5-sonnet", "deepseek-chat", "gpt-4o"])
+    assert.deepEqual(visible(got).sort(), ["claude-3-5-sonnet", "deepseek-chat", "gpt-4o"])
+    assert.equal(got[".newapi-protocol/responses"].api.npm, "@ai-sdk/openai")
     assert.equal(got["claude-3-5-sonnet"].api.npm, "@ai-sdk/anthropic")
     assert.equal(got["gpt-4o"].api.npm, "@ai-sdk/openai")
     assert.equal(got["deepseek-chat"].api.npm, "@ai-sdk/openai-compatible")
@@ -220,7 +240,8 @@ describe("sites as named providers with model combinations", () => {
     try {
       const h = await NewapiSite1(store(), { sites: [{ id: "claude-only", name: "Claude Only", url: b2, models: ["claude-*"] }] })
       const got = await h.provider.models({ models: {} }, { auth: { type: "api", key: RELAY_KEY, metadata: { baseURL: b2 } } })
-      assert.deepEqual(Object.keys(got), ["claude-3-5-sonnet"])
+      assert.deepEqual(visible(got), ["claude-3-5-sonnet"])
+      assert.equal(got[".newapi-protocol/chat"].capabilities.output.text, false)
       assert.equal(h.auth.provider, "claude-only")
     } finally {
       s2.close()
@@ -252,7 +273,7 @@ describe("named model-combination providers (site without url)", () => {
     try {
       const h = await NewapiSite1(store(), { sites: [{ id: "claude-pool", name: "Claude Pool", url: b2, models: ["claude-*"] }] })
       const got = await h.provider.models({ models: {} }, { auth: { type: "api", key: RELAY_KEY, metadata: { baseURL: b2 } } })
-      assert.deepEqual(Object.keys(got), ["claude-3-5-sonnet"])
+      assert.deepEqual(visible(got), ["claude-3-5-sonnet"])
     } finally {
       s2.close()
     }
@@ -289,7 +310,7 @@ describe("provider name and config", () => {
     const h = await NewapiPlugin(store())
     const got = await h.provider.models({ models: { "newapi-placeholder": { id: "newapi-placeholder" } } }, { auth: { type: "api", key: RELAY_KEY, metadata: { baseURL: base } } })
     assert.ok(!("newapi-placeholder" in got))
-    assert.deepEqual(Object.keys(got).sort(), ["claude-3-5-sonnet", "deepseek-chat", "gpt-4o"])
+    assert.deepEqual(visible(got).sort(), ["claude-3-5-sonnet", "deepseek-chat", "gpt-4o"])
   })
 })
 
